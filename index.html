@@ -44,7 +44,7 @@
 <body>
 <div class="top">
   <div class="brand">🎣 Шорты дня<small id="sub"></small></div>
-  <button class="btn" id="mute">🔇 Звук</button>
+  <button class="btn" id="mute">🔊 Звук</button>
 </div>
 <div class="counter" id="counter"></div>
 <div id="feed"></div>
@@ -107,7 +107,24 @@ async function loadItems() {
   return mix(await Promise.all(yt), await Promise.all(tt));
 }
 
-let items = [], players = new Map(), current = -1, muted = true, apiReady = false;
+// Звук включён по умолчанию (решение владельца 01.12.2026). Если браузер не даёт стартовать со звуком без касания,
+// ролик идёт без звука, а звук сам включается при первом касании/свайпе/клавише (blocked).
+let items = [], players = new Map(), current = -1, muted = false, blocked = false, apiReady = false;
+function setMuted(v) {
+  muted = v;
+  document.getElementById('mute').textContent = muted ? '🔇 Звук' : '🔊 Звук';
+  const p = players.get(current); if (p && p.mute) muted ? p.mute() : p.unMute();
+}
+function soundBlocked() {   // автозапуск со звуком запрещён — играем без звука и ждём первого касания
+  if (muted) return;
+  blocked = true; setMuted(true);
+  const h = document.getElementById('hint'); h.textContent = '🔇 Коснитесь экрана — включится звук';
+  h.style.animation = 'none'; void h.offsetWidth; h.style.animation = '';
+}
+['pointerdown', 'touchstart', 'keydown'].forEach(t => document.addEventListener(t, () => {
+  if (blocked) { blocked = false; justUnblocked = true; setTimeout(() => { justUnblocked = false; }, 600); setMuted(false); }
+}, { capture: true, passive: true }));
+let justUnblocked = false;   // касание кнопки «Звук» уже включило звук — сама кнопка в этот раз не переключает
 const feed = document.getElementById('feed');
 
 window.onYouTubeIframeAPIReady = () => { apiReady = true; if (current >= 0) activate(current); };
@@ -208,10 +225,25 @@ function ttPlayer(i) {
         if (i === current) { muted ? p.mute() : p.unMute(); p.playVideo(); }
       }
       if (d.type === 'onStateChange') { state = d.value; if (d.value === 0 && i === current) go(i + 1); }
-      if ((d.type === 'onPlayerError' || d.type === 'onError') && i === current) go(i + 1);
+      if ((d.type === 'onPlayerError' || d.type === 'onError') && i === current) {
+        // 3002 AUTOPLAY_ERROR: браузер не дал играть со звуком — пересоздаём плеер без звука, ролик не пропускаем
+        if (JSON.stringify(d.value || '').includes('3002') && !muted) { soundBlocked(); rebuildTT(i); }
+        else go(i + 1);
+      }
     }
   };
+  if (!muted) setTimeout(() => {   // ни ошибки, ни воспроизведения — тоже считаем запретом звука
+    // 1 — играет, 3 — грузится: это не запрет
+    if (i === current && players.get(i) === p && state !== 1 && state !== 3 && !muted) { soundBlocked(); rebuildTT(i); }
+  }, 3500);
   return p;
+}
+function rebuildTT(i) {
+  const p = players.get(i); if (!p || !p.frame) return;
+  players.delete(i);
+  const d = document.createElement('div'); d.className = 'ph'; d.id = 'p' + i;
+  p.frame.replaceWith(d);
+  makePlayer(i);
 }
 window.addEventListener('message', e => {
   let d = e.data;
@@ -226,9 +258,16 @@ function makePlayer(i) {
   if (!apiReady) return;
   const p = new YT.Player('p' + i, {
     videoId: items[i].id,
-    playerVars: { playsinline: 1, controls: 0, rel: 0, modestbranding: 1, mute: 1, loop: 0, fs: 0, iv_load_policy: 3 },
+    playerVars: { playsinline: 1, controls: 0, rel: 0, modestbranding: 1, mute: muted ? 1 : 0, loop: 0, fs: 0, iv_load_policy: 3 },
     events: {
-      onReady: e => { if (i === current) { muted ? e.target.mute() : e.target.unMute(); e.target.playVideo(); } },
+      onReady: e => {
+        if (i !== current) return;
+        muted ? e.target.mute() : e.target.unMute(); e.target.playVideo();
+        if (!muted) setTimeout(() => {   // со звуком не пошло — браузер требует касания: играем без звука
+          // -1 не начат, 5 подготовлен, 2 на паузе — запуск со звуком не прошёл; 3 (грузится) не трогаем
+          if (i === current && !muted && [-1, 2, 5].includes(e.target.getPlayerState())) { soundBlocked(); e.target.mute(); e.target.playVideo(); }
+        }, 2000);
+      },
       onStateChange: e => { if (e.data === YT.PlayerState.ENDED && i === current) go(i + 1); },
       onError: () => { if (i === current) go(i + 1); }   // встраивание запрещено / удалено — пропускаем
     }
@@ -252,6 +291,32 @@ function activate(i) {
     if (!p.playVideo) continue;
     if (k === i) { muted ? p.mute() : p.unMute(); p.seekTo(0); p.playVideo(); } else p.pauseVideo();
   }
+  watch(i);
+}
+
+// Страховка (жалоба владельца 01.12.2026: на телефоне 2-й ролик не играл, пока не пролистал туда-обратно).
+// Заранее загруженный соседний плеер иногда пропускает первую команду «играй». Через 2,5 с, если текущий
+// YouTube-ролик так и не начался (-1 не начат, 5 подготовлен), повторяем команду (без звука, если звук не дают),
+// ещё через 2,5 с — пересоздаём плеер. 3 (грузится), 1 (играет) и 2 (пауза человеком) не трогаем.
+let watchSeq = 0;
+function watch(i) {
+  const seq = ++watchSeq;
+  const stuck = p => p && !p.frame && p.getPlayerState && [-1, 5].includes(p.getPlayerState());
+  setTimeout(() => {
+    if (seq !== watchSeq || i !== current) return;
+    const p = players.get(i);
+    if (!stuck(p)) return;
+    if (!muted) { soundBlocked(); p.mute(); }
+    p.playVideo();
+    setTimeout(() => {
+      if (seq !== watchSeq || i !== current || players.get(i) !== p || !stuck(p)) return;
+      try { p.destroy(); } catch (_) {}
+      players.delete(i);
+      const host = document.querySelector(`.slide[data-i="${i}"] .frame`);
+      if (host && !host.querySelector('#p' + i)) { const d = document.createElement('div'); d.className = 'ph'; d.id = 'p' + i; host.prepend(d); }
+      makePlayer(i);
+    }, 2500);
+  }, 2500);
 }
 
 // Колесо мыши / тачпад: один жест = один ролик.
@@ -273,11 +338,7 @@ function go(i) {
   feed.querySelector(`.slide[data-i="${i}"]`).scrollIntoView({ behavior: 'smooth' });
 }
 
-document.getElementById('mute').onclick = () => {
-  muted = !muted;
-  document.getElementById('mute').textContent = muted ? '🔇 Звук' : '🔊 Звук';
-  const p = players.get(current); if (p && p.mute) muted ? p.mute() : p.unMute();
-};
+document.getElementById('mute').onclick = () => { if (justUnblocked) return; blocked = false; setMuted(!muted); };
 </script>
 </body>
 </html>
