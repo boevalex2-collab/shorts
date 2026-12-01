@@ -71,8 +71,14 @@ const fChunks = f ? (f[4].match(/.{11}/g) || []) : [];
 const fYt = f && f[3] !== undefined ? +f[3] : fChunks.length;
 function ttId(chunk) {   // 11 символов base64url → 8 байт → десятичный ID TikTok
   const b = atob(chunk.replace(/-/g, '+').replace(/_/g, '/') + '=');
-  let n = 0n; for (const c of b) n = (n << 8n) + BigInt(c.charCodeAt(0));
-  return n.toString();
+  // без BigInt: старые встроенные браузеры Telegram его не знают и роняют всю страницу
+  let d = [0];                                   // десятичные цифры, младшая первая
+  for (let k = 0; k < b.length; k++) {
+    let carry = b.charCodeAt(k);
+    for (let j = 0; j < d.length; j++) { const v = d[j] * 256 + carry; d[j] = v % 10; carry = Math.floor(v / 10); }
+    while (carry) { d.push(carry % 10); carry = Math.floor(carry / 10); }
+  }
+  return d.reverse().join('');
 }
 function mix(a, b) { const out = []; for (let i = 0; i < Math.max(a.length, b.length); i++) { if (a[i]) out.push(a[i]); if (b[i]) out.push(b[i]); } return out; }
 const dataUrl = m ? `feeds/t${m[1]}/${m[2]}.json` : (qs.get('data') || 'feed.json');
@@ -115,6 +121,19 @@ function setMuted(v) {
   muted = v;
   document.getElementById('mute').textContent = muted ? '🔇 Звук' : '🔊 Звук';
   const p = players.get(current); if (p && p.mute) muted ? p.mute() : p.unMute();
+}
+// Ролик всегда стартует без звука (так телефоны разрешают автозапуск). Как только он пошёл — включаем звук.
+// Если браузер в ответ ставит паузу или оставляет без звука — играем без звука до первого касания.
+function trySound(p) {
+  if (muted || p._soundTried) return;
+  p._soundTried = true;
+  p.unMute();
+  setTimeout(() => {
+    if (players.get(current) !== p || muted) return;
+    const st = p.getPlayerState && p.getPlayerState();
+    const silent = p.isMuted ? p.isMuted() : false;
+    if (st !== 1 && st !== 3 || silent) { soundBlocked(); p.mute(); p.playVideo(); }
+  }, 1200);
 }
 function soundBlocked() {   // автозапуск со звуком запрещён — играем без звука и ждём первого касания
   if (muted) return;
@@ -209,7 +228,7 @@ function ttPlayer(i) {
     `&fullscreen_button=0&timestamp=0&music_info=0&description=0&rel=0&native_context_menu=0&closed_caption=0&loop=0` +
     // с autoplay=0 плеер не присылает onPlayerReady и не слушает команды (проверено 01.12.2026),
     // поэтому TikTok-плеер создаётся только для текущего ролика и стартует сам без звука
-    `&autoplay=1${muted ? '&muted=1' : ''}`;
+    `&autoplay=1&muted=1`;   // старт всегда без звука (иначе телефон не даёт стартовать), звук — после старта
   host.replaceWith(fr);
   let state = -1, ready = false, queued = [];
   const send = (type, value) => {
@@ -223,9 +242,13 @@ function ttPlayer(i) {
     onMessage: d => {
       if (d.type === 'onPlayerReady') {
         ready = true; queued = [];
-        if (i === current) { muted ? p.mute() : p.unMute(); p.playVideo(); }
+        if (i === current) { p.mute(); p.playVideo(); }
       }
-      if (d.type === 'onStateChange') { state = d.value; if (d.value === 0 && i === current) go(i + 1); }
+      if (d.type === 'onStateChange') {
+        state = d.value;
+        if (d.value === 0 && i === current) go(i + 1);
+        if (d.value === 1 && i === current) trySound(p);
+      }
       if ((d.type === 'onPlayerError' || d.type === 'onError') && i === current) {
         // 3002 AUTOPLAY_ERROR: браузер не дал играть со звуком — пересоздаём плеер без звука, ролик не пропускаем
         if (JSON.stringify(d.value || '').includes('3002') && !muted) { soundBlocked(); rebuildTT(i); }
@@ -233,10 +256,9 @@ function ttPlayer(i) {
       }
     }
   };
-  if (!muted) setTimeout(() => {   // ни ошибки, ни воспроизведения — тоже считаем запретом звука
-    // 1 — играет, 3 — грузится: это не запрет
-    if (i === current && players.get(i) === p && state !== 1 && state !== 3 && !muted) { soundBlocked(); rebuildTT(i); }
-  }, 3500);
+  setTimeout(() => {   // не стартовал и не грузится — пересоздаём (1 — играет, 3 — грузится)
+    if (i === current && players.get(i) === p && state !== 1 && state !== 3) rebuildTT(i);
+  }, 4000);
   return p;
 }
 function rebuildTT(i) {
@@ -259,17 +281,13 @@ function makePlayer(i) {
   if (!apiReady) return;
   const p = new YT.Player('p' + i, {
     videoId: items[i].id,
-    playerVars: { playsinline: 1, controls: 0, rel: 0, modestbranding: 1, mute: muted ? 1 : 0, loop: 0, fs: 0, iv_load_policy: 3 },
+    playerVars: { playsinline: 1, controls: 0, rel: 0, modestbranding: 1, mute: 1, loop: 0, fs: 0, iv_load_policy: 3 },
     events: {
-      onReady: e => {
-        if (i !== current) return;
-        muted ? e.target.mute() : e.target.unMute(); e.target.playVideo();
-        if (!muted) setTimeout(() => {   // со звуком не пошло — браузер требует касания: играем без звука
-          // -1 не начат, 5 подготовлен, 2 на паузе — запуск со звуком не прошёл; 3 (грузится) не трогаем
-          if (i === current && !muted && [-1, 2, 5].includes(e.target.getPlayerState())) { soundBlocked(); e.target.mute(); e.target.playVideo(); }
-        }, 2000);
+      onReady: e => { if (i === current) { e.target.mute(); e.target.playVideo(); } },
+      onStateChange: e => {
+        if (e.data === YT.PlayerState.ENDED && i === current) go(i + 1);
+        if (e.data === YT.PlayerState.PLAYING && i === current) trySound(e.target);
       },
-      onStateChange: e => { if (e.data === YT.PlayerState.ENDED && i === current) go(i + 1); },
       onError: () => { if (i === current) go(i + 1); }   // встраивание запрещено / удалено — пропускаем
     }
   });
@@ -290,7 +308,7 @@ function activate(i) {
   [i, i + 1, i - 1].forEach(makePlayer);
   for (const [k, p] of players) {
     if (!p.playVideo) continue;
-    if (k === i) { muted ? p.mute() : p.unMute(); p.seekTo(0); p.playVideo(); } else p.pauseVideo();
+    if (k === i) { p._soundTried = false; p.mute(); p.seekTo(0); p.playVideo(); } else p.pauseVideo();
   }
   watch(i);
 }
