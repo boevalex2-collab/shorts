@@ -17,6 +17,8 @@
   .frame { position:relative; height:100%; aspect-ratio:9/16; max-width:100%; background:#111 center/cover no-repeat; overflow:hidden; }
   /* плеер выше рамки: верхняя полоса YouTube с названием и нижний логотип уходят за край */
   .frame iframe, .frame .ph { position:absolute; left:0; top:-64px; width:100%; height:calc(100% + 128px); border:0; pointer-events:none; }
+  /* TikTok: официальный плеер player/v1 без своих кнопок — во всю рамку */
+  .frame iframe.tt { top:0; height:100%; }
   .shield { position:absolute; inset:0; z-index:2; cursor:grab; touch-action:pan-y; }  /* свайп поверх плеера, тап = пауза */
   .shield:active { cursor:grabbing; }
   .info { position:absolute; left:0; right:0; bottom:0; z-index:3; padding:56px 16px calc(18px + env(safe-area-inset-bottom));
@@ -59,26 +61,50 @@ const startParam = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) ||
 //   t<тема>_<ГГГГММДД>            — подборка с компьютера: feeds/t<тема>/<день>.json с подписями;
 //   f<ГГГГММДД>t<тема>-<ID…>      — резервная подборка бота: ID роликов прямо в ссылке
 //                                    (по 11 символов), подписи берутся у YouTube (oEmbed).
+//   f<ГГГГММДД>t<тема>k<N>-<ID…>  — то же вперемешку с TikTok: первые N — YouTube, дальше TikTok
+//                                    (числовой ID в base64url, тоже по 11 символов).
+// В подборке с компьютера TikTok-ролик — запись с platform:"tiktok" и числовым id.
 const TOPIC_NAMES = {4: 'Астана', 6: 'Алматы', 43: 'Юг', 46: 'Восток', 49: 'Караганда', 52: 'Запад', 79: 'Север'};
 const m = /^t(\d+)_(\d{8})$/.exec(startParam);
-const f = /^f(\d{8})t(\d{1,4})-([A-Za-z0-9_-]{11,})$/.exec(startParam);
-const fIds = f ? (f[3].match(/.{11}/g) || []) : [];
+const f = /^f(\d{8})t(\d{1,4})(?:k(\d{1,2}))?-([A-Za-z0-9_-]{11,})$/.exec(startParam);
+const fChunks = f ? (f[4].match(/.{11}/g) || []) : [];
+const fYt = f && f[3] !== undefined ? +f[3] : fChunks.length;
+function ttId(chunk) {   // 11 символов base64url → 8 байт → десятичный ID TikTok
+  const b = atob(chunk.replace(/-/g, '+').replace(/_/g, '/') + '=');
+  let n = 0n; for (const c of b) n = (n << 8n) + BigInt(c.charCodeAt(0));
+  return n.toString();
+}
+function mix(a, b) { const out = []; for (let i = 0; i < Math.max(a.length, b.length); i++) { if (a[i]) out.push(a[i]); if (b[i]) out.push(b[i]); } return out; }
 const dataUrl = m ? `feeds/t${m[1]}/${m[2]}.json` : (qs.get('data') || 'feed.json');
 const dayRaw = m ? m[2] : f ? f[1] : '';
 const dayLabel = dayRaw ? `${dayRaw.slice(6, 8)}.${dayRaw.slice(4, 6)}` : '';
 const regionParam = qs.get('region') || '';
 
+async function ttCaption(it) {   // подпись и обложка TikTok (oEmbed); не вышло — ролик всё равно играет
+  if (it.title && it.cover) return it;
+  try {
+    const r = await fetch(`https://www.tiktok.com/oembed?url=https://www.tiktok.com/@${it.handle || '_'}/video/${it.id}`);
+    if (r.ok) { const j = await r.json(); it.title = it.title || j.title || ''; it.channel = it.channel || j.author_name || '';
+      it.channel_url = it.channel_url || j.author_url || ''; it.cover = it.cover || j.thumbnail_url || ''; }
+  } catch (_) {}
+  return it;
+}
 async function loadItems() {
-  if (!f) return fetch(dataUrl).then(r => r.ok ? r.json() : []);
+  if (!f) {
+    const data = await fetch(dataUrl).then(r => r.ok ? r.json() : []);
+    return Promise.all(data.map(it => it.platform === 'tiktok' ? ttCaption(it) : it));
+  }
   const region = TOPIC_NAMES[+f[2]] || '';
-  return Promise.all(fIds.map(async id => {
+  const yt = fChunks.slice(0, fYt).map(async id => {
     const it = { id, title: '', region, channel: '', channel_url: '' };
     try {
       const r = await fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/shorts/${id}&format=json`);
       if (r.ok) { const j = await r.json(); it.title = j.title || ''; it.channel = j.author_name || ''; it.channel_url = j.author_url || ''; }
     } catch (_) { /* без подписи ролик всё равно играет */ }
     return it;
-  }));
+  });
+  const tt = fChunks.slice(fYt).map(c => ttCaption({ id: ttId(c), platform: 'tiktok', title: '', region, channel: '', channel_url: '' }));
+  return mix(await Promise.all(yt), await Promise.all(tt));
 }
 
 let items = [], players = new Map(), current = -1, muted = true, apiReady = false;
@@ -111,17 +137,25 @@ function videos(n) {
   return n + (a === 1 && b !== 11 ? ' ролик' : a >= 2 && a <= 4 && (b < 12 || b > 14) ? ' ролика' : ' роликов');
 }
 
+const isTT = it => it.platform === 'tiktok';
+function sourceLink(it) {
+  return isTT(it)
+    ? `<a href="${it.handle ? `https://www.tiktok.com/@${esc(it.handle)}/video/${it.id}` : `https://m.tiktok.com/v/${it.id}.html`}" target="_blank">TikTok ↗</a>`
+    : `<a href="https://youtube.com/shorts/${it.id}" target="_blank">YouTube ↗</a>`;
+}
 function slide(it, i) {
   const el = document.createElement('section');
   el.className = 'slide'; el.dataset.i = i;
+  const bg = isTT(it) ? (it.cover ? `url(${esc(it.cover)})` : 'none')
+    : `url(https://i.ytimg.com/vi/${it.id}/hq720.jpg),url(https://i.ytimg.com/vi/${it.id}/hqdefault.jpg)`;
   el.innerHTML = `
-    <div class="frame" style="background-image:url(https://i.ytimg.com/vi/${it.id}/hq720.jpg),url(https://i.ytimg.com/vi/${it.id}/hqdefault.jpg)">
+    <div class="frame" style="background-image:${bg}">
       <div class="ph" id="p${i}"></div>
       <div class="shield"></div>
       <div class="info">
         <p class="title">${esc(cleanTitle(it.title))}</p>
         <div class="meta">${esc(it.region)} · ${it.channel_url ? `<a href="${esc(it.channel_url)}" target="_blank">${esc(it.channel)}</a>` : esc(it.channel)}
-          · <a href="https://youtube.com/shorts/${it.id}" target="_blank">YouTube ↗</a></div>
+          · ${sourceLink(it)}</div>
       </div>
     </div>`;
   const shield = el.querySelector('.shield');
@@ -146,8 +180,50 @@ function slide(it, i) {
   return el;
 }
 
+// TikTok: официальный плеер www.tiktok.com/player/v1/<id>, управление через postMessage
+// (play/pause/seekTo/mute/unMute; события onPlayerReady, onStateChange 0=конец, onPlayerError).
+// Обёртка повторяет нужные методы YT.Player, поэтому остальной код ленты общий.
+function ttPlayer(i) {
+  const host = document.getElementById('p' + i);
+  const fr = document.createElement('iframe');
+  fr.className = 'tt'; fr.id = 'p' + i; fr.allow = 'autoplay; fullscreen';
+  fr.src = `https://www.tiktok.com/player/v1/${items[i].id}?controls=0&progress_bar=0&play_button=0&volume_control=0` +
+    `&fullscreen_button=0&timestamp=0&music_info=0&description=0&rel=0&native_context_menu=0&closed_caption=0&loop=0` +
+    // с autoplay=0 плеер не присылает onPlayerReady и не слушает команды (проверено 01.12.2026),
+    // поэтому TikTok-плеер создаётся только для текущего ролика и стартует сам без звука
+    `&autoplay=1${muted ? '&muted=1' : ''}`;
+  host.replaceWith(fr);
+  let state = -1, ready = false, queued = [];
+  const send = (type, value) => {
+    const msg = { 'x-tiktok-player': true, type, value };
+    ready ? fr.contentWindow.postMessage(msg, '*') : queued.push(msg);
+  };
+  const p = {
+    frame: fr, playVideo: () => send('play'), pauseVideo: () => send('pause'), mute: () => send('mute'),
+    unMute: () => send('unMute'), seekTo: t => send('seekTo', t), getPlayerState: () => state,
+    destroy: () => fr.remove(),
+    onMessage: d => {
+      if (d.type === 'onPlayerReady') {
+        ready = true; queued = [];
+        if (i === current) { muted ? p.mute() : p.unMute(); p.playVideo(); }
+      }
+      if (d.type === 'onStateChange') { state = d.value; if (d.value === 0 && i === current) go(i + 1); }
+      if ((d.type === 'onPlayerError' || d.type === 'onError') && i === current) go(i + 1);
+    }
+  };
+  return p;
+}
+window.addEventListener('message', e => {
+  let d = e.data;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { return; } }
+  if (!d || typeof d !== 'object' || !d['x-tiktok-player']) return;
+  for (const p of players.values()) if (p.frame && p.frame.contentWindow === e.source) { p.onMessage(d); break; }
+});
+
 function makePlayer(i) {
-  if (players.has(i) || !apiReady || i < 0 || i >= items.length) return;
+  if (players.has(i) || i < 0 || i >= items.length) return;
+  if (isTT(items[i])) { if (i === current) players.set(i, ttPlayer(i)); return; }   // соседи — только обложка
+  if (!apiReady) return;
   const p = new YT.Player('p' + i, {
     videoId: items[i].id,
     playerVars: { playsinline: 1, controls: 0, rel: 0, modestbranding: 1, mute: 1, loop: 0, fs: 0, iv_load_policy: 3 },
@@ -163,9 +239,9 @@ function makePlayer(i) {
 function activate(i) {
   current = i;
   document.getElementById('counter').textContent = (i + 1) + ' / ' + items.length;
-  if (!apiReady) return;
   // держим не больше трёх плееров: текущий и соседи
-  for (const [k, p] of players) if (Math.abs(k - i) > 1) {
+  // TikTok-плеер живёт только на текущем ролике: ушли с него — убираем (звук не останется)
+  for (const [k, p] of players) if (Math.abs(k - i) > 1 || (p.frame && k !== i)) {
     try { p.destroy(); } catch (_) {}
     players.delete(k);
     const host = document.querySelector(`.slide[data-i="${k}"] .frame`);
