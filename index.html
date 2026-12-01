@@ -70,7 +70,7 @@ const s = document.createElement('script'); s.src = 'https://www.youtube.com/ifr
 fetch(dataUrl).then(r => r.ok ? r.json() : []).then(data => {
   items = data.filter(i => !regionParam || i.region === regionParam);
   const regs = [...new Set(items.map(i => i.region.replace(' и область', '').replace(' область', ' обл.')))];
-  document.getElementById('sub').textContent = [dayLabel, regs.join(', ') || regionParam, items.length + ' роликов'].filter(Boolean).join(' · ');
+  document.getElementById('sub').textContent = [dayLabel, regs.join(', ') || regionParam, videos(items.length)].filter(Boolean).join(' · ');
   if (!items.length) { feed.innerHTML = '<div class="empty">Сегодня роликов по этому региону нет</div>'; return; }
   items.forEach((it, i) => feed.appendChild(slide(it, i)));
   const io = new IntersectionObserver(es => es.forEach(e => {
@@ -80,7 +80,16 @@ fetch(dataUrl).then(r => r.ok ? r.json() : []).then(data => {
 });
 
 function esc(t) { return String(t || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-function cleanTitle(t) { return String(t || '').replace(/#\S+/g, '').replace(/\s+/g, ' ').trim() || 'Рыбалка'; }
+// Название-дата («30 ноября 2026 г.») YouTube ставит сам, когда автор ничего не написал.
+const DATE_ONLY = /^\s*\d{1,2}([.\s]+[а-яё]+\s+\d{4}\s*г?\.?|\.\d{1,2}\.\d{2,4})\s*$/i;
+function cleanTitle(t) {
+  const s = String(t || '').replace(/#\S+/g, '').replace(/\s+/g, ' ').trim();
+  return !s || DATE_ONLY.test(s) ? 'Рыбалка' : s;
+}
+function videos(n) {
+  const a = n % 10, b = n % 100;
+  return n + (a === 1 && b !== 11 ? ' ролик' : a >= 2 && a <= 4 && (b < 12 || b > 14) ? ' ролика' : ' роликов');
+}
 
 function slide(it, i) {
   const el = document.createElement('section');
