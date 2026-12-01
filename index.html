@@ -81,9 +81,11 @@ const dayLabel = dayRaw ? `${dayRaw.slice(6, 8)}.${dayRaw.slice(4, 6)}` : '';
 const regionParam = qs.get('region') || '';
 
 async function ttCaption(it) {   // подпись и обложка TikTok (oEmbed); не вышло — ролик всё равно играет
-  if (it.title && it.cover) return it;
+  if (it.title || it.channel) return it;   // подборка с ПК уже с подписью — TikTok не спрашиваем
   try {
-    const r = await fetch(`https://www.tiktok.com/oembed?url=https://www.tiktok.com/@${it.handle || '_'}/video/${it.id}`);
+    // не дольше 3 с: медленный ответ TikTok не должен держать открытие ленты
+    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 3000);
+    const r = await fetch(`https://www.tiktok.com/oembed?url=https://www.tiktok.com/@${it.handle || '_'}/video/${it.id}`, { signal: ctl.signal });
     if (r.ok) { const j = await r.json(); it.title = it.title || j.title || ''; it.channel = it.channel || j.author_name || '';
       it.channel_url = it.channel_url || j.author_url || ''; it.cover = it.cover || j.thumbnail_url || ''; }
   } catch (_) {}
@@ -91,8 +93,7 @@ async function ttCaption(it) {   // подпись и обложка TikTok (oEm
 }
 async function loadItems() {
   if (!f) {
-    const data = await fetch(dataUrl).then(r => r.ok ? r.json() : []);
-    return Promise.all(data.map(it => it.platform === 'tiktok' ? ttCaption(it) : it));
+    return fetch(dataUrl).then(r => r.ok ? r.json() : []);   // подписи TikTok уже в файле подборки
   }
   const region = TOPIC_NAMES[+f[2]] || '';
   const yt = fChunks.slice(0, fYt).map(async id => {
