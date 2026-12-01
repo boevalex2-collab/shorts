@@ -55,11 +55,31 @@ const tg = window.Telegram && Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); tg.disableVerticalSwipes && tg.disableVerticalSwipes(); tg.setHeaderColor && tg.setHeaderColor('#000000'); }
 const qs = new URLSearchParams(location.search);
 const startParam = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || qs.get('startapp') || '';
-// startapp = t<тема>_<ГГГГММДД>: одна тема за один день, чужие регионы сюда не попадают.
+// Два вида ссылки (одна тема за один день, чужие регионы сюда не попадают):
+//   t<тема>_<ГГГГММДД>            — подборка с компьютера: feeds/t<тема>/<день>.json с подписями;
+//   f<ГГГГММДД>t<тема>-<ID…>      — резервная подборка бота: ID роликов прямо в ссылке
+//                                    (по 11 символов), подписи берутся у YouTube (oEmbed).
+const TOPIC_NAMES = {4: 'Астана', 6: 'Алматы', 43: 'Юг', 46: 'Восток', 49: 'Караганда', 52: 'Запад', 79: 'Север'};
 const m = /^t(\d+)_(\d{8})$/.exec(startParam);
+const f = /^f(\d{8})t(\d{1,4})-([A-Za-z0-9_-]{11,})$/.exec(startParam);
+const fIds = f ? (f[3].match(/.{11}/g) || []) : [];
 const dataUrl = m ? `feeds/t${m[1]}/${m[2]}.json` : (qs.get('data') || 'feed.json');
-const dayLabel = m ? `${m[2].slice(6, 8)}.${m[2].slice(4, 6)}` : '';
+const dayRaw = m ? m[2] : f ? f[1] : '';
+const dayLabel = dayRaw ? `${dayRaw.slice(6, 8)}.${dayRaw.slice(4, 6)}` : '';
 const regionParam = qs.get('region') || '';
+
+async function loadItems() {
+  if (!f) return fetch(dataUrl).then(r => r.ok ? r.json() : []);
+  const region = TOPIC_NAMES[+f[2]] || '';
+  return Promise.all(fIds.map(async id => {
+    const it = { id, title: '', region, channel: '', channel_url: '' };
+    try {
+      const r = await fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/shorts/${id}&format=json`);
+      if (r.ok) { const j = await r.json(); it.title = j.title || ''; it.channel = j.author_name || ''; it.channel_url = j.author_url || ''; }
+    } catch (_) { /* без подписи ролик всё равно играет */ }
+    return it;
+  }));
+}
 
 let items = [], players = new Map(), current = -1, muted = true, apiReady = false;
 const feed = document.getElementById('feed');
@@ -67,7 +87,7 @@ const feed = document.getElementById('feed');
 window.onYouTubeIframeAPIReady = () => { apiReady = true; if (current >= 0) activate(current); };
 const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s);
 
-fetch(dataUrl).then(r => r.ok ? r.json() : []).then(data => {
+loadItems().then(data => {
   items = data.filter(i => !regionParam || i.region === regionParam);
   const regs = [...new Set(items.map(i => i.region.replace(' и область', '').replace(' область', ' обл.')))];
   document.getElementById('sub').textContent = [dayLabel, regs.join(', ') || regionParam, videos(items.length)].filter(Boolean).join(' · ');
