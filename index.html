@@ -155,6 +155,10 @@ function soundBlocked() {   // автозапуск со звуком запре
   }
 }, { capture: true, passive: true }));
 let justUnblocked = false;   // касание кнопки «Звук» уже включило звук — сама кнопка в этот раз не переключает
+// Телефоны не запускают видео со звуком, пока человек не коснулся страницы (нажатие кнопки в чате не в счёт);
+// попытка стартовать со звуком подвешивала первый ролик (владелец 01.12.2026). Поэтому без касания — сразу
+// старт без звука и кнопка «🔊 Включить звук»; одно касание включает звук для всей ленты.
+if (!(navigator.userActivation && navigator.userActivation.hasBeenActive)) soundBlocked();
 const feed = document.getElementById('feed');
 
 window.onYouTubeIframeAPIReady = () => { apiReady = true; if (current >= 0) activate(current); };
