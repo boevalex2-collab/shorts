@@ -147,8 +147,21 @@ function soundBlocked() {   // автозапуск со звуком запре
     blocked = false; justUnblocked = true; setTimeout(() => { justUnblocked = false; }, 600);
     setMuted(false);
     const p = players.get(current); if (p && p.playVideo) p.playVideo();   // касание — играть со звуком
+    reloadNeighbors();
   }
 }, { capture: true, passive: true }));
+// Соседние ролики, загруженные заранее «без звука», телефон потом не даёт озвучить без нового касания
+// (владелец 01.12.2026: второй ролик снова просил звук). После включения звука пересоздаём их уже со звуком.
+function reloadNeighbors() {
+  for (const [k, p] of [...players]) {
+    if (k === current || p.frame) continue;   // текущий не трогаем; TikTok-плеер есть только у текущего
+    try { p.destroy(); } catch (_) {}
+    players.delete(k);
+    const host = document.querySelector(`.slide[data-i="${k}"] .frame`);
+    if (host && !host.querySelector('#p' + k)) { const d = document.createElement('div'); d.className = 'ph'; d.id = 'p' + k; host.prepend(d); }
+    makePlayer(k);
+  }
+}
 let justUnblocked = false;   // касание кнопки «Звук» уже включило звук — сама кнопка в этот раз не переключает
 // Телефоны не запускают видео со звуком, пока человек не коснулся страницы (нажатие кнопки в чате не в счёт);
 // попытка стартовать со звуком подвешивала первый ролик (владелец 01.12.2026). Поэтому без касания — сразу
@@ -372,7 +385,11 @@ function go(i) {
   feed.querySelector(`.slide[data-i="${i}"]`).scrollIntoView({ behavior: 'smooth' });
 }
 
-document.getElementById('mute').onclick = () => { if (justUnblocked) return; blocked = false; setMuted(!muted); };
+document.getElementById('mute').onclick = () => {
+  if (justUnblocked) return;
+  blocked = false; setMuted(!muted);
+  if (!muted) reloadNeighbors();   // включили звук кнопкой — соседей тоже со звуком
+};
 </script>
 </body>
 </html>
