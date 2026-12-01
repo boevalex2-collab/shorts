@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Шорты дня — Клёвый Казахстан</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --bg:#000; --fg:#fff; --muted:rgba(255,255,255,.72); --chip:rgba(255,255,255,.16); --accent:#3fb6ff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:15px/1.35 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  #feed { height:100%; overflow-y:scroll; scroll-snap-type:y mandatory; overscroll-behavior:contain; scrollbar-width:none; }
+  #feed::-webkit-scrollbar { display:none; }
+  .slide { position:relative; height:100%; scroll-snap-align:start; scroll-snap-stop:always;
+    display:flex; align-items:center; justify-content:center; background:#000; }
+  .frame { position:relative; height:100%; aspect-ratio:9/16; max-width:100%; background:#111 center/cover no-repeat; overflow:hidden; }
+  /* плеер выше рамки: верхняя полоса YouTube с названием и нижний логотип уходят за край */
+  .frame iframe, .frame .ph { position:absolute; left:0; top:-64px; width:100%; height:calc(100% + 128px); border:0; pointer-events:none; }
+  .shield { position:absolute; inset:0; z-index:2; cursor:grab; touch-action:pan-y; }  /* свайп поверх плеера, тап = пауза */
+  .shield:active { cursor:grabbing; }
+  .info { position:absolute; left:0; right:0; bottom:0; z-index:3; padding:56px 16px calc(18px + env(safe-area-inset-bottom));
+    background:linear-gradient(transparent,rgba(0,0,0,.85)); pointer-events:none; }
+  .info * { pointer-events:auto; }
+  .title { font-weight:600; font-size:16px; margin:0 0 6px; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+  .meta { color:var(--muted); font-size:13px; }
+  .meta a { color:var(--accent); text-decoration:none; }
+  .top { position:fixed; top:0; left:0; right:0; z-index:5; display:flex; justify-content:space-between; align-items:center;
+    padding:calc(10px + env(safe-area-inset-top)) 14px 10px; background:linear-gradient(rgba(0,0,0,.6),transparent); pointer-events:none; }
+  .top * { pointer-events:auto; }
+  .brand { font-weight:700; font-size:15px; }
+  .brand small { display:block; font-weight:400; color:var(--muted); font-size:12px; }
+  .btn { background:var(--chip); border:0; color:var(--fg); border-radius:18px; padding:7px 12px; font-size:14px; }
+  .counter { position:fixed; right:12px; top:50%; transform:translateY(-50%); z-index:5; font-size:12px; color:var(--muted);
+    writing-mode:vertical-rl; }
+  .empty { height:100%; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--muted); }
+  .hint { position:fixed; bottom:30%; left:0; right:0; text-align:center; z-index:6; color:var(--muted); font-size:13px;
+    animation:fade 3.5s forwards; pointer-events:none; }
+  @keyframes fade { 0%,70% {opacity:1} 100% {opacity:0} }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand">🎣 Шорты дня<small id="sub"></small></div>
+  <button class="btn" id="mute">🔇 Звук</button>
+</div>
+<div class="counter" id="counter"></div>
+<div id="feed"></div>
+<div class="hint" id="hint">Листай вверх ↑</div>
+
+<script>
+/* Данные: feed.json (в боевом варианте — /shorts/<регион>/<дата>.json).
+   Параметр региона: Telegram startapp или ?region=  */
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); tg.disableVerticalSwipes && tg.disableVerticalSwipes(); tg.setHeaderColor && tg.setHeaderColor('#000000'); }
+const qs = new URLSearchParams(location.search);
+const startParam = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || qs.get('startapp') || '';
+// startapp = t<тема>_<ГГГГММДД>: одна тема за один день, чужие регионы сюда не попадают.
+const m = /^t(\d+)_(\d{8})$/.exec(startParam);
+const dataUrl = m ? `feeds/t${m[1]}/${m[2]}.json` : (qs.get('data') || 'feed.json');
+const dayLabel = m ? `${m[2].slice(6, 8)}.${m[2].slice(4, 6)}` : '';
+const regionParam = qs.get('region') || '';
+
+let items = [], players = new Map(), current = -1, muted = true, apiReady = false;
+const feed = document.getElementById('feed');
+
+window.onYouTubeIframeAPIReady = () => { apiReady = true; if (current >= 0) activate(current); };
+const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s);
+
+fetch(dataUrl).then(r => r.ok ? r.json() : []).then(data => {
+  items = data.filter(i => !regionParam || i.region === regionParam);
+  const regs = [...new Set(items.map(i => i.region.replace(' и область', '').replace(' область', ' обл.')))];
+  document.getElementById('sub').textContent = [dayLabel, regs.join(', ') || regionParam, items.length + ' роликов'].filter(Boolean).join(' · ');
+  if (!items.length) { feed.innerHTML = '<div class="empty">Сегодня роликов по этому региону нет</div>'; return; }
+  items.forEach((it, i) => feed.appendChild(slide(it, i)));
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting && e.intersectionRatio > .6) activate(+e.target.dataset.i);
+  }), { root: feed, threshold: [.6] });
+  feed.querySelectorAll('.slide').forEach(el => io.observe(el));
+});
+
+function esc(t) { return String(t || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function cleanTitle(t) { return String(t || '').replace(/#\S+/g, '').replace(/\s+/g, ' ').trim() || 'Рыбалка'; }
+
+function slide(it, i) {
+  const el = document.createElement('section');
+  el.className = 'slide'; el.dataset.i = i;
+  el.innerHTML = `
+    <div class="frame" style="background-image:url(https://i.ytimg.com/vi/${it.id}/hq720.jpg),url(https://i.ytimg.com/vi/${it.id}/hqdefault.jpg)">
+      <div class="ph" id="p${i}"></div>
+      <div class="shield"></div>
+      <div class="info">
+        <p class="title">${esc(cleanTitle(it.title))}</p>
+        <div class="meta">${esc(it.region)} · ${it.channel_url ? `<a href="${esc(it.channel_url)}" target="_blank">${esc(it.channel)}</a>` : esc(it.channel)}
+          · <a href="https://youtube.com/shorts/${it.id}" target="_blank">YouTube ↗</a></div>
+      </div>
+    </div>`;
+  const shield = el.querySelector('.shield');
+  // Мышь: перетаскивание вверх/вниз листает, короткий клик — пауза/пуск.
+  // Палец на телефоне листает нативной прокруткой (touch-action: pan-y).
+  let y0 = null, moved = false;
+  shield.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') return; y0 = e.clientY; moved = false; });
+  shield.addEventListener('pointermove', e => { if (y0 !== null && Math.abs(e.clientY - y0) > 8) moved = true; });
+  shield.addEventListener('pointerup', e => {
+    if (e.pointerType !== 'mouse' || y0 === null) return;
+    const dy = e.clientY - y0; y0 = null;
+    if (Math.abs(dy) > 40) go(current + (dy < 0 ? 1 : -1));
+  });
+  shield.addEventListener('click', () => {
+    if (moved) { moved = false; return; }
+    const p = players.get(i); if (!p || !p.getPlayerState) return;
+    p.getPlayerState() === 1 ? p.pauseVideo() : p.playVideo();
+  });
+  el.querySelectorAll('a').forEach(a => a.addEventListener('click', ev => {
+    if (tg && tg.openLink) { ev.preventDefault(); tg.openLink(a.href); }
+  }));
+  return el;
+}
+
+function makePlayer(i) {
+  if (players.has(i) || !apiReady || i < 0 || i >= items.length) return;
+  const p = new YT.Player('p' + i, {
+    videoId: items[i].id,
+    playerVars: { playsinline: 1, controls: 0, rel: 0, modestbranding: 1, mute: 1, loop: 0, fs: 0, iv_load_policy: 3 },
+    events: {
+      onReady: e => { if (i === current) { muted ? e.target.mute() : e.target.unMute(); e.target.playVideo(); } },
+      onStateChange: e => { if (e.data === YT.PlayerState.ENDED && i === current) go(i + 1); },
+      onError: () => { if (i === current) go(i + 1); }   // встраивание запрещено / удалено — пропускаем
+    }
+  });
+  players.set(i, p);
+}
+
+function activate(i) {
+  current = i;
+  document.getElementById('counter').textContent = (i + 1) + ' / ' + items.length;
+  if (!apiReady) return;
+  // держим не больше трёх плееров: текущий и соседи
+  for (const [k, p] of players) if (Math.abs(k - i) > 1) {
+    try { p.destroy(); } catch (_) {}
+    players.delete(k);
+    const host = document.querySelector(`.slide[data-i="${k}"] .frame`);
+    if (host && !host.querySelector('#p' + k)) { const d = document.createElement('div'); d.className = 'ph'; d.id = 'p' + k; host.prepend(d); }
+  }
+  [i, i + 1, i - 1].forEach(makePlayer);
+  for (const [k, p] of players) {
+    if (!p.playVideo) continue;
+    if (k === i) { muted ? p.mute() : p.unMute(); p.seekTo(0); p.playVideo(); } else p.pauseVideo();
+  }
+}
+
+// Колесо мыши / тачпад: один жест = один ролик.
+let wheelLock = 0;
+feed.addEventListener('wheel', e => {
+  e.preventDefault();
+  const now = Date.now();
+  if (now < wheelLock || Math.abs(e.deltaY) < 15) return;
+  wheelLock = now + 600;
+  go(current + (e.deltaY > 0 ? 1 : -1));
+}, { passive: false });
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); go(current + 1); }
+  if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); go(current - 1); }
+});
+
+function go(i) {
+  if (i < 0 || i >= items.length) return;
+  feed.querySelector(`.slide[data-i="${i}"]`).scrollIntoView({ behavior: 'smooth' });
+}
+
+document.getElementById('mute').onclick = () => {
+  muted = !muted;
+  document.getElementById('mute').textContent = muted ? '🔇 Звук' : '🔊 Звук';
+  const p = players.get(current); if (p && p.mute) muted ? p.mute() : p.unMute();
+};
+</script>
+</body>
+</html>
