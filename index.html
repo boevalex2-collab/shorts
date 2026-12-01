@@ -32,18 +32,14 @@
   .top * { pointer-events:auto; }
   .brand { font-weight:700; font-size:15px; }
   .brand small { display:block; font-weight:400; color:var(--muted); font-size:12px; }
-  .btn { background:var(--chip); border:0; color:var(--fg); border-radius:18px; padding:7px 12px; font-size:14px; }
+  .btn { background:var(--chip); border:0; color:var(--fg); border-radius:22px; padding:11px 18px; font-size:17px; font-weight:600; }
+  .btn.attn { background:var(--accent); color:#000; box-shadow:0 0 0 3px rgba(63,182,255,.35); }
   .counter { position:fixed; right:12px; top:50%; transform:translateY(-50%); z-index:5; font-size:12px; color:var(--muted);
     writing-mode:vertical-rl; }
   .empty { height:100%; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--muted); }
   .hint { position:fixed; bottom:30%; left:0; right:0; text-align:center; z-index:6; color:var(--muted); font-size:13px;
     animation:fade 3.5s forwards; pointer-events:none; }
   @keyframes fade { 0%,70% {opacity:1} 100% {opacity:0} }
-  /* телефон не дал звук без касания — заметная кнопка по центру до первого касания */
-  .soundgate { position:fixed; left:50%; top:42%; transform:translate(-50%,-50%); z-index:7; display:none;
-    background:rgba(0,0,0,.62); color:#fff; border:1px solid rgba(255,255,255,.35); border-radius:28px;
-    padding:14px 22px; font-size:17px; font-weight:600; }
-  .soundgate.on { display:block; }
 </style>
 </head>
 <body>
@@ -54,7 +50,6 @@
 <div class="counter" id="counter"></div>
 <div id="feed"></div>
 <div class="hint" id="hint">Листай вверх ↑</div>
-<button class="soundgate" id="soundgate">🔊 Включить звук</button>
 
 <script>
 /* Данные: feed.json (в боевом варианте — /shorts/<регион>/<дата>.json).
@@ -125,7 +120,9 @@ async function loadItems() {
 let items = [], players = new Map(), current = -1, muted = false, blocked = false, apiReady = false;
 function setMuted(v) {
   muted = v;
-  document.getElementById('mute').textContent = muted ? '🔇 Звук' : '🔊 Звук';
+  const b = document.getElementById('mute');
+  b.textContent = muted ? '🔇 Включить звук' : '🔊 Звук';
+  b.classList.toggle('attn', muted);   // звук выключен — кнопка крупная и подсвечена
   const p = players.get(current); if (p && p.mute) muted ? p.mute() : p.unMute();
 }
 // Ролик всегда стартует без звука (так телефоны разрешают автозапуск). Как только он пошёл — включаем звук.
@@ -144,12 +141,10 @@ function trySound(p) {
 function soundBlocked() {   // автозапуск со звуком запрещён — играем без звука и ждём первого касания
   if (muted) return;
   blocked = true; setMuted(true);
-  document.getElementById('soundgate').classList.add('on');
 }
 ['pointerdown', 'touchstart', 'keydown'].forEach(t => document.addEventListener(t, () => {
   if (blocked) {
     blocked = false; justUnblocked = true; setTimeout(() => { justUnblocked = false; }, 600);
-    document.getElementById('soundgate').classList.remove('on');
     setMuted(false);
     const p = players.get(current); if (p && p.playVideo) p.playVideo();   // касание — играть со звуком
   }
@@ -378,7 +373,6 @@ function go(i) {
 }
 
 document.getElementById('mute').onclick = () => { if (justUnblocked) return; blocked = false; setMuted(!muted); };
-document.getElementById('soundgate').onclick = e => { e.stopPropagation(); };   // само касание уже включило звук
 </script>
 </body>
 </html>
